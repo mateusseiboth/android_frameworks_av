@@ -30,9 +30,11 @@ class PreferredMixerAttributesInfo : public RefBase {
 public:
     PreferredMixerAttributesInfo(uid_t uid, audio_port_handle_t devicePortId,
                                  const sp<IOProfile>& profile, audio_output_flags_t flags,
-                                 const audio_mixer_attributes_t& mixerAttributes)
+                                 const audio_mixer_attributes_t& mixerAttributes,
+                                 bool isSystemDefault = false)
         : mDevicePortId(devicePortId), mUid(uid), mProfile(profile),
-          mOutputFlags(flags), mMixerAttributes(mixerAttributes) { }
+          mOutputFlags(flags), mMixerAttributes(mixerAttributes),
+          mIsSystemDefault(isSystemDefault) { }
 
     audio_port_handle_t getDeviceId() const { return mDevicePortId; }
     const audio_config_base_t& getConfigBase() const { return mMixerAttributes.config; }
@@ -45,6 +47,9 @@ public:
     void increaseActiveClient() { mActiveClientsCount++; }
     void decreaseActiveClient() { mActiveClientsCount--; }
     void resetActiveClient() { mActiveClientsCount = 0; }
+
+    // Made by the policy for USB DACs (persist.sys.pc.audio.usb_bitperfect), not asked for by an app.
+    bool isSystemDefault() const { return mIsSystemDefault; }
 
     bool isBitPerfect() const {
         return (getFlags() & AUDIO_OUTPUT_FLAG_BIT_PERFECT) != AUDIO_OUTPUT_FLAG_NONE;
@@ -64,6 +69,7 @@ private:
     const sp<IOProfile> mProfile;
     const audio_output_flags_t mOutputFlags;
     const audio_mixer_attributes_t mMixerAttributes;
+    const bool mIsSystemDefault;
     int mActiveClientsCount = 0;
 };
 

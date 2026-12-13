@@ -46,6 +46,7 @@
 #include <com_android_media_audio.h>
 #include <com_android_media_audioserver.h>
 #include <cutils/bitops.h>
+#include <cutils/properties.h>
 #include <error/expected_utils.h>
 #include <media/AudioParameter.h>
 #include <policy.h>
@@ -1555,6 +1556,8 @@ status_t AudioPolicyManager::getOutputForAttrInt(
     if (*output == AUDIO_IO_HANDLE_NONE) {
         sp<PreferredMixerAttributesInfo> info = nullptr;
         if (outputDevices.size() == 1) {
+            updateSystemBitPerfectInfo(
+                    outputDevices.itemAt(0), *resultAttr, uid, clientConfig, *flags);
             info = getPreferredMixerAttributesInfo(
                     outputDevices.itemAt(0)->getId(),
                     mEngine->getProductStrategyForAttributes(*resultAttr, uid),
@@ -5414,6 +5417,101 @@ status_t AudioPolicyManager::getSupportedMixerAttributes(
     return NO_ERROR;
 }
 
+sp<IOProfile> AudioPolicyManager::findDynamicProfileForMixerAttributes(
+        const sp<DeviceDescriptor>& deviceDescriptor,
+        const audio_config_base_t& config,
+        audio_output_flags_t flags) const {
+    sp<IOProfile> profile = nullptr;
+    DeviceVector devices(deviceDescriptor);
+    for (const auto& hwModule : mHwModules) {
+        for (const auto& curProfile : hwModule->getOutputProfiles()) {
+            if ((!com::android::media::audioserver::enable_strict_port_routing_checks()
+                      || curProfile->routesToDevice(deviceDescriptor))
+                    && curProfile->hasDynamicAudioProfile()
+                    && curProfile->getCompatibilityScore(
+                            devices,
+                            config.sample_rate,
+                            nullptr /*updatedSamplingRate*/,
+                            config.format,
+                            nullptr /*updatedFormat*/,
+                            config.channel_mask,
+                            nullptr /*updatedChannelMask*/,
+                            flags)
+                            != IOProfile::NO_MATCH) {
+                profile = curProfile;
+                break;
+            }
+        }
+    }
+    return profile;
+}
+
+// pc (#317): persist.sys.pc.audio.usb_bitperfect is Settings > Sound > Bit-perfect USB audio.
+static const char* const kSystemBitPerfectProperty = "persist.sys.pc.audio.usb_bitperfect";
+
+void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& device,
+                                                    const audio_attributes_t& attr, uid_t uid,
+                                                    const audio_config_base_t& clientConfig,
+                                                    audio_output_flags_t requestedFlags) {
+    const audio_port_handle_t portId = device->getId();
+    const product_strategy_t strategy = mEngine->getProductStrategyForAttributes(attr, uid);
+    sp<PreferredMixerAttributesInfo> current = nullptr;
+    if (auto it = mPreferredMixerAttrInfos.find(portId); it != mPreferredMixerAttrInfos.end()) {
+        if (auto strategyIt = it->second.find(strategy); strategyIt != it->second.end()) {
+            current = strategyIt->second;
+        }
+    }
+    // An app's own preferred mixer attributes win, and a bit-perfect session in progress keeps its
+    // configuration until its last client stops.
+    if (current != nullptr && (!current->isSystemDefault() || current->getActiveClientCount() != 0)) {
+        return;
+    }
+    const audio_output_flags_t notBitPerfectFlags = (audio_output_flags_t) (
+            AUDIO_OUTPUT_FLAG_DIRECT | AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD |
+            AUDIO_OUTPUT_FLAG_HW_AV_SYNC | AUDIO_OUTPUT_FLAG_MMAP_NOIRQ);
+    const bool isEligible = property_get_bool(kSystemBitPerfectProperty, false /*default_value*/)
+            && attr.usage == AUDIO_USAGE_MEDIA
+            && audio_is_usb_out_device(device->type())
+            && (requestedFlags & notBitPerfectFlags) == 0
+            && audio_is_linear_pcm(clientConfig.format)
+            && clientConfig.sample_rate != 0
+            && audio_is_output_channel(clientConfig.channel_mask)
+            && mEngine->getPhoneState() == AUDIO_MODE_NORMAL;
+    const audio_output_flags_t flags = AUDIO_OUTPUT_FLAG_BIT_PERFECT;
+    const sp<IOProfile> profile = isEligible
+            ? findDynamicProfileForMixerAttributes(device, clientConfig, flags) : nullptr;
+    if (profile == nullptr) {
+        // Turned off, or the DAC does not take this configuration: the track is mixed as usual.
+        if (current != nullptr) {
+            mPreferredMixerAttrInfos[portId].erase(strategy);
+            if (mPreferredMixerAttrInfos[portId].empty()) {
+                mPreferredMixerAttrInfos.erase(portId);
+            }
+        }
+        return;
+    }
+    const audio_mixer_attributes_t mixerAttributes = {
+            .config = clientConfig,
+            .mixer_behavior = AUDIO_MIXER_BEHAVIOR_BIT_PERFECT,
+    };
+    if (current != nullptr && current->getUid() == uid && current->getConfigBase().format == clientConfig.format &&
+            current->getConfigBase().channel_mask == clientConfig.channel_mask &&
+            current->getConfigBase().sample_rate == clientConfig.sample_rate) {
+        return;
+    }
+    const auto info = sp<PreferredMixerAttributesInfo>::make(
+            uid, portId, profile, flags, mixerAttributes, true /*isSystemDefault*/);
+    mPreferredMixerAttrInfos[portId][strategy] = info;
+    for (size_t i = 0; current != nullptr && i < mOutputs.size(); i++) {
+        if (mOutputs.valueAt(i)->mPreferredAttrInfo == current) {
+            mOutputs.valueAt(i)->mPreferredAttrInfo = info;
+        }
+    }
+    ALOGD("%s: bit-perfect default for uid %d on port %d, rate %u format %#x channels %#x",
+          __func__, uid, portId, clientConfig.sample_rate, clientConfig.format,
+          clientConfig.channel_mask);
+}
+
 status_t AudioPolicyManager::setPreferredMixerAttributes(
         const audio_attributes_t *attr,
         audio_port_handle_t portId,
@@ -5443,28 +5541,8 @@ status_t AudioPolicyManager::setPreferredMixerAttributes(
     audio_flags_to_audio_output_flags(attr->flags, &flags);
     flags = (audio_output_flags_t) (flags |
             audio_output_flags_from_mixer_behavior(mixerAttributes->mixer_behavior));
-    sp<IOProfile> profile = nullptr;
-    DeviceVector devices(deviceDescriptor);
-    for (const auto& hwModule : mHwModules) {
-        for (const auto& curProfile : hwModule->getOutputProfiles()) {
-            if ((!com::android::media::audioserver::enable_strict_port_routing_checks()
-                      || curProfile->routesToDevice(deviceDescriptor))
-                    && curProfile->hasDynamicAudioProfile()
-                    && curProfile->getCompatibilityScore(
-                            devices,
-                            mixerAttributes->config.sample_rate,
-                            nullptr /*updatedSamplingRate*/,
-                            mixerAttributes->config.format,
-                            nullptr /*updatedFormat*/,
-                            mixerAttributes->config.channel_mask,
-                            nullptr /*updatedChannelMask*/,
-                            flags)
-                            != IOProfile::NO_MATCH) {
-                profile = curProfile;
-                break;
-            }
-        }
-    }
+    sp<IOProfile> profile =
+            findDynamicProfileForMixerAttributes(deviceDescriptor, mixerAttributes->config, flags);
     if (profile == nullptr) {
         ALOGE("%s, there is no compatible profile found", __func__);
         return BAD_VALUE;

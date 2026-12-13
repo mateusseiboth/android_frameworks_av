@@ -1512,6 +1512,26 @@ private:
                 product_strategy_t strategy,
                 bool activeBitPerfectPreferred = false);
 
+        /**
+         * Returns the output profile that can carry the given configuration with the given mixer
+         * behavior flags on the device (a profile with dynamic audio profiles), or nullptr.
+         */
+        sp<IOProfile> findDynamicProfileForMixerAttributes(
+                const sp<DeviceDescriptor>& deviceDescriptor,
+                const audio_config_base_t& config,
+                audio_output_flags_t flags) const;
+
+        /**
+         * pc (#317): with persist.sys.pc.audio.usb_bitperfect on, media on a USB DAC is bit-perfect
+         * without the app asking: gives the device a bit-perfect preferred mixer attributes info
+         * for the configuration the app's track asks for, when the DAC has it. The app's own
+         * preferred mixer attributes and a bit-perfect session in progress are left alone.
+         */
+        void updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& device,
+                                        const audio_attributes_t& attr, uid_t uid,
+                                        const audio_config_base_t& clientConfig,
+                                        audio_output_flags_t requestedFlags);
+
         sp<SwAudioOutputDescriptor> reopenOutput(
                 sp<SwAudioOutputDescriptor> outputDesc,
                 const audio_config_t *config,
