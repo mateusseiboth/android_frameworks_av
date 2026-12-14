@@ -1313,6 +1313,7 @@ public:
     uint32_t                mAfChannelCount;        // AudioFlinger channel count
     audio_format_t          mAfFormat;              // AudioFlinger format
     audio_output_flags_t    mAfTrackFlags;          // AudioFlinger track flags
+    bool                    mConvertsFloatToInt32 = false;  // pc (#317), see releaseBuffer()
 
     // constant after constructor or set()
     audio_format_t          mFormat;                // as requested by client, not forced to 16-bit

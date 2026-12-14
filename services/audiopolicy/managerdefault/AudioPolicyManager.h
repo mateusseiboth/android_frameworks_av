@@ -1527,6 +1527,21 @@ private:
          * for the configuration the app's track asks for, when the DAC has it. The app's own
          * preferred mixer attributes and a bit-perfect session in progress are left alone.
          */
+        /**
+         * pc (#317): the configuration the system bit-perfect info gets for a track asking for
+         * clientConfig: the same, or with the DAC's integer format for a float track, when the DAC
+         * has it at the track's rate and channels.
+         */
+        audio_config_base_t findSystemBitPerfectConfig(const sp<DeviceDescriptor>& device,
+                                                       const audio_config_base_t& clientConfig) const;
+
+        /**
+         * pc (#317): whether the info is the system bit-perfect default made for this uid's float
+         * track, so the client converts it to the info's integer format.
+         */
+        static bool isFormatConvertedByClient(const sp<PreferredMixerAttributesInfo>& info,
+                                              uid_t uid, const audio_config_base_t& clientConfig);
+
         void updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& device,
                                         const audio_attributes_t& attr, uid_t uid,
                                         const audio_config_base_t& clientConfig,

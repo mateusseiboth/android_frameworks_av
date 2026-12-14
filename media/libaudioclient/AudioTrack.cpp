@@ -1942,6 +1942,11 @@ status_t AudioTrack::createTrack_l()
     mAfFormat = output.afFormat;
     mAfLatency = output.afLatencyMs;
     mAfTrackFlags = output.afTrackFlags;
+    // pc (#317): a float track the policy made bit-perfect on a 32-bit integer output: the samples
+    // are converted as the app releases them, see releaseBuffer().
+    mConvertsFloatToInt32 = mFormat == AUDIO_FORMAT_PCM_FLOAT
+            && mAfFormat == AUDIO_FORMAT_PCM_32_BIT
+            && (mAfTrackFlags & AUDIO_OUTPUT_FLAG_BIT_PERFECT) != 0;
 
     mLatency = mAfLatency + (1000LL * mFrameCount) / mSampleRate;
 
@@ -2292,6 +2297,12 @@ void AudioTrack::releaseBuffer(const Buffer* audioBuffer)
         ALOGD("%s is no-op due to IAudioTrack sequence mismatch %u != %u",
                 __func__, audioBuffer->sequence, mSequence);
         return;
+    }
+    if (mConvertsFloatToInt32) {
+        // Lossless for 24-bit content, and in place: both formats are 4 bytes a sample.
+        memcpy_to_i32_from_float(static_cast<int32_t*>(audioBuffer->raw),
+                static_cast<const float*>(audioBuffer->raw),
+                stepCount * (mFrameSize / sizeof(float)));
     }
     mReleased += stepCount;
     mInUnderrun = false;

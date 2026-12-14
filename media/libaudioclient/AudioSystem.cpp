@@ -1358,6 +1358,11 @@ status_t AudioSystem::getOutputForAttr(audio_attributes_t* attr,
             responseAidl.secondaryOutputs, aidl2legacy_int32_t_audio_io_handle_t));
     *isSpatialized = responseAidl.isSpatialized;
     *isBitPerfect = responseAidl.isBitPerfect;
+    if (responseAidl.isBitPerfect) {
+        // pc (#317): the policy can ask for the DAC's integer format instead of a float one.
+        config->format = VALUE_OR_RETURN_STATUS(aidl2legacy_AudioFormatDescription_audio_format_t(
+                responseAidl.configBase.format));
+    }
     *attr = VALUE_OR_RETURN_STATUS(
             aidl2legacy_AudioAttributes_audio_attributes_t(responseAidl.attr));
 

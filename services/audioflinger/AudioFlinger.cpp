@@ -1065,6 +1065,7 @@ status_t AudioFlinger::createTrack(const media::CreateTrackRequest& _input,
     audio_io_handle_t effectThreadId = AUDIO_IO_HANDLE_NONE;
     std::vector<int> effectIds;
     audio_attributes_t localAttr = input.attr;
+    const audio_format_t requestedFormat = input.config.format;
 
     AttributionSourceState adjAttributionSource;
     pid_t callingPid = IPCThreadState::self()->getCallingPid();
@@ -1097,6 +1098,15 @@ status_t AudioFlinger::createTrack(const media::CreateTrackRequest& _input,
 
     if (lStatus != NO_ERROR || output.outputId == AUDIO_IO_HANDLE_NONE) {
         ALOGE("createTrack() getOutputForAttr() return error %d or invalid output handle", lStatus);
+        goto Exit;
+    }
+    // pc (#317): the policy asked for another format (a float track on a bit-perfect USB output is
+    // created in the DAC's integer format). AudioTrack converts what the app writes, but not what
+    // an app puts in a static track's own memory.
+    if (input.config.format != requestedFormat && input.sharedBuffer != nullptr) {
+        ALOGE("createTrack() static track cannot be converted from format %#x to %#x",
+              requestedFormat, input.config.format);
+        lStatus = BAD_VALUE;
         goto Exit;
     }
     // client AudioTrack::set already implements AUDIO_STREAM_DEFAULT => AUDIO_STREAM_MUSIC,

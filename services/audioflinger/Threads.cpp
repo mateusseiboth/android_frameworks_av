@@ -2907,6 +2907,12 @@ sp<IAfTrack> PlaybackThread::createTrack_l(
                                    AUDIO_OUTPUT_FLAG_COMPRESS_OFFLOAD | AUDIO_OUTPUT_FLAG_DIRECT);
         }
         *afTrackFlags = trackFlags;
+        if (isBitPerfect) {
+            // pc (#317): tells AudioTrack its samples go to the sink untouched, in this thread's
+            // format, so a float track converts them to it.
+            *afTrackFlags = static_cast<audio_output_flags_t>(
+                    trackFlags | AUDIO_OUTPUT_FLAG_BIT_PERFECT);
+        }
 
         track = IAfTrack::create(this, client, streamType, attr, sampleRate, format,
                           channelMask, frameCount,

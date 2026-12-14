@@ -1578,6 +1578,12 @@ status_t AudioPolicyManager::getOutputForAttrInt(
                 return BAD_VALUE;
             }
 
+            if (isFormatConvertedByClient(info, uid, clientConfig)) {
+                // pc (#317): the client converts its float samples to the DAC's integer format
+                // (AudioTrack::releaseBuffer), so the track is created in that format.
+                config->format = info->getConfigBase().format;
+            }
+
             if (info != nullptr && info->getUid() == uid &&
                 info->configMatches(*config) &&
                 (mEngine->getPhoneState() != AUDIO_MODE_NORMAL ||
@@ -1594,6 +1600,10 @@ status_t AudioPolicyManager::getOutputForAttrInt(
                 flags, isSpatialized, info, resultAttr->flags & AUDIO_FLAG_MUTE_HAPTIC);
         // The client will be active if the client is currently preferred mixer owner and the
         // requested configuration matches the preferred mixer configuration.
+        const audio_config_base_t routedConfig = {.sample_rate = config->sample_rate,
+            .channel_mask = config->channel_mask,
+            .format = config->format,
+        };
         *isBitPerfect = (info != nullptr
                 && info->isBitPerfect()
                 && info->getUid() == uid
@@ -1601,7 +1611,7 @@ status_t AudioPolicyManager::getOutputForAttrInt(
                 // When bit-perfect output is selected for the preferred mixer attributes owner,
                 // only need to consider the config matches.
                 && mOutputs.valueFor(*output)->isConfigurationMatched(
-                        clientConfig, AUDIO_OUTPUT_FLAG_NONE));
+                        routedConfig, AUDIO_OUTPUT_FLAG_NONE));
 
         if (*isBitPerfect) {
             *flags = (audio_output_flags_t)(*flags | AUDIO_OUTPUT_FLAG_BIT_PERFECT);
@@ -5449,6 +5459,42 @@ sp<IOProfile> AudioPolicyManager::findDynamicProfileForMixerAttributes(
 // pc (#317): persist.sys.pc.audio.usb_bitperfect is Settings > Sound > Bit-perfect USB audio.
 static const char* const kSystemBitPerfectProperty = "persist.sys.pc.audio.usb_bitperfect";
 
+// pc (#317): float tracks (Apple Music opens its 24-bit tracks as PCM_FLOAT) cannot be bit-perfect
+// as such, a DAC takes integers. AudioTrack converts them on the client side, which is lossless
+// when the DAC has the integer format at the track's own rate: a float holds 24 bits, and the
+// 32-bit samples have the same frame size as the float ones, so the client's buffers keep their
+// layout. The table is the formats AudioTrack::releaseBuffer converts.
+static const std::map<audio_format_t, audio_format_t> kClientConvertedFormats = {
+        {AUDIO_FORMAT_PCM_FLOAT, AUDIO_FORMAT_PCM_32_BIT},
+};
+
+audio_config_base_t AudioPolicyManager::findSystemBitPerfectConfig(
+        const sp<DeviceDescriptor>& device, const audio_config_base_t& clientConfig) const {
+    const auto converted = kClientConvertedFormats.find(clientConfig.format);
+    if (converted == kClientConvertedFormats.end()) {
+        return clientConfig;
+    }
+    audio_config_base_t config = clientConfig;
+    config.format = converted->second;
+    const bool isSupported = findDynamicProfileForMixerAttributes(
+            device, config, AUDIO_OUTPUT_FLAG_BIT_PERFECT) != nullptr;
+    return isSupported ? config : clientConfig;
+}
+
+bool AudioPolicyManager::isFormatConvertedByClient(const sp<PreferredMixerAttributesInfo>& info,
+                                                   uid_t uid,
+                                                   const audio_config_base_t& clientConfig) {
+    if (info == nullptr || !info->isSystemDefault() || info->getUid() != uid) {
+        return false;
+    }
+    const audio_config_base_t& infoConfig = info->getConfigBase();
+    const auto converted = kClientConvertedFormats.find(clientConfig.format);
+    return converted != kClientConvertedFormats.end()
+            && converted->second == infoConfig.format
+            && infoConfig.sample_rate == clientConfig.sample_rate
+            && infoConfig.channel_mask == clientConfig.channel_mask;
+}
+
 void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& device,
                                                     const audio_attributes_t& attr, uid_t uid,
                                                     const audio_config_base_t& clientConfig,
@@ -5478,8 +5524,9 @@ void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& 
             && audio_is_output_channel(clientConfig.channel_mask)
             && mEngine->getPhoneState() == AUDIO_MODE_NORMAL;
     const audio_output_flags_t flags = AUDIO_OUTPUT_FLAG_BIT_PERFECT;
+    const audio_config_base_t config = findSystemBitPerfectConfig(device, clientConfig);
     const sp<IOProfile> profile = isEligible
-            ? findDynamicProfileForMixerAttributes(device, clientConfig, flags) : nullptr;
+            ? findDynamicProfileForMixerAttributes(device, config, flags) : nullptr;
     if (profile == nullptr) {
         // Turned off, or the DAC does not take this configuration: the track is mixed as usual.
         if (current != nullptr) {
@@ -5491,12 +5538,12 @@ void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& 
         return;
     }
     const audio_mixer_attributes_t mixerAttributes = {
-            .config = clientConfig,
+            .config = config,
             .mixer_behavior = AUDIO_MIXER_BEHAVIOR_BIT_PERFECT,
     };
-    if (current != nullptr && current->getUid() == uid && current->getConfigBase().format == clientConfig.format &&
-            current->getConfigBase().channel_mask == clientConfig.channel_mask &&
-            current->getConfigBase().sample_rate == clientConfig.sample_rate) {
+    if (current != nullptr && current->getUid() == uid && current->getConfigBase().format == config.format &&
+            current->getConfigBase().channel_mask == config.channel_mask &&
+            current->getConfigBase().sample_rate == config.sample_rate) {
         return;
     }
     const auto info = sp<PreferredMixerAttributesInfo>::make(
@@ -5508,8 +5555,7 @@ void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& 
         }
     }
     ALOGD("%s: bit-perfect default for uid %d on port %d, rate %u format %#x channels %#x",
-          __func__, uid, portId, clientConfig.sample_rate, clientConfig.format,
-          clientConfig.channel_mask);
+          __func__, uid, portId, config.sample_rate, config.format, config.channel_mask);
 }
 
 status_t AudioPolicyManager::setPreferredMixerAttributes(
