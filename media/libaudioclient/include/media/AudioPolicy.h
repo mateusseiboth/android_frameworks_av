@@ -18,6 +18,8 @@
 #ifndef ANDROID_AUDIO_POLICY_H
 #define ANDROID_AUDIO_POLICY_H
 
+#include <string.h>
+
 #include <binder/IBinder.h>
 #include <binder/Parcel.h>
 #include <media/AudioDeviceTypeAddr.h>
@@ -159,6 +161,64 @@ static inline bool is_mix_loopback(uint32_t routeFlags) {
 static inline bool is_mix_disallows_preferred_device(uint32_t routeFlags) {
     return (routeFlags & MIX_ROUTE_FLAG_DISALLOWS_PREFERRED_DEVICE)
            == MIX_ROUTE_FLAG_DISALLOWS_PREFERRED_DEVICE;
+}
+
+// pc (#317): AudioFlinger::createTrack marks the attributes of a static (shared buffer) float track
+// with this tag for the call to the audio policy, so the policy does not make it a bit-perfect track
+// converted by the client (AudioTrack::releaseBuffer cannot convert what the app writes in its own
+// memory). The tag is one more of the ';' separated tags, after the others, and is removed before
+// the track is made.
+static constexpr const char* const kStaticTrackTag = "pc_static_track";
+
+// Returns false when the tag does not fit in the tags. With force, it takes the place of them.
+static inline bool mark_static_track(audio_attributes_t *attr, bool force = false) {
+    const size_t used = strlen(attr->tags);
+    const size_t tagLength = strlen(kStaticTrackTag);
+    if (used == 0 || force) {
+        strlcpy(attr->tags, kStaticTrackTag, sizeof(attr->tags));
+        return true;
+    }
+    if (used + 1 + tagLength >= sizeof(attr->tags)) {
+        return false;
+    }
+    attr->tags[used] = ';';
+    strlcpy(attr->tags + used + 1, kStaticTrackTag, sizeof(attr->tags) - used - 1);
+    return true;
+}
+
+// The position of the tag in the tags, or nullptr: a whole tag, not part of another.
+static inline char* find_static_track(const audio_attributes_t *attr) {
+    const size_t tagLength = strlen(kStaticTrackTag);
+    for (char *found = strstr(const_cast<char*>(attr->tags), kStaticTrackTag); found != nullptr;
+            found = strstr(found + 1, kStaticTrackTag)) {
+        const bool isStart = found == attr->tags || found[-1] == ';';
+        const bool isEnd = found[tagLength] == '\0' || found[tagLength] == ';';
+        if (isStart && isEnd) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+static inline bool is_static_track(const audio_attributes_t *attr) {
+    return find_static_track(attr) != nullptr;
+}
+
+static inline void strip_static_track(audio_attributes_t *attr) {
+    char *found = find_static_track(attr);
+    if (found == nullptr) {
+        return;
+    }
+    const size_t tagLength = strlen(kStaticTrackTag);
+    // Takes the separator with it: the one before, or the one after when it is the first tag.
+    char *from = found;
+    char *to = found + tagLength;
+    if (found != attr->tags) {
+        from--;
+    } else if (*to == ';') {
+        to++;
+    }
+    memmove(from, to, strlen(to) + 1);
 }
 
 }; // namespace android

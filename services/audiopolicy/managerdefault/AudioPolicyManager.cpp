@@ -1578,7 +1578,7 @@ status_t AudioPolicyManager::getOutputForAttrInt(
                 return BAD_VALUE;
             }
 
-            if (isFormatConvertedByClient(info, uid, clientConfig)) {
+            if (isFormatConvertedByClient(info, uid, *resultAttr, clientConfig)) {
                 // pc (#317): the client converts its float samples to the DAC's integer format
                 // (AudioTrack::releaseBuffer), so the track is created in that format.
                 config->format = info->getConfigBase().format;
@@ -1698,6 +1698,7 @@ status_t AudioPolicyManager::getOutputForAttr(const audio_attributes_t *attr,
     if (status != NO_ERROR) {
         return status;
     }
+    strip_static_track(&resultAttr);
     std::vector<wp<SwAudioOutputDescriptor>> weakSecondaryOutputDescs;
     if (secondaryOutputs != nullptr) {
         for (auto &secondaryMix : secondaryMixes) {
@@ -5469,9 +5470,11 @@ static const std::map<audio_format_t, audio_format_t> kClientConvertedFormats = 
 };
 
 audio_config_base_t AudioPolicyManager::findSystemBitPerfectConfig(
-        const sp<DeviceDescriptor>& device, const audio_config_base_t& clientConfig) const {
+        const sp<DeviceDescriptor>& device, const audio_attributes_t& attr,
+        const audio_config_base_t& clientConfig) const {
     const auto converted = kClientConvertedFormats.find(clientConfig.format);
-    if (converted == kClientConvertedFormats.end()) {
+    // A static track is never converted: it is mixed as it was before.
+    if (converted == kClientConvertedFormats.end() || is_static_track(&attr)) {
         return clientConfig;
     }
     audio_config_base_t config = clientConfig;
@@ -5482,9 +5485,10 @@ audio_config_base_t AudioPolicyManager::findSystemBitPerfectConfig(
 }
 
 bool AudioPolicyManager::isFormatConvertedByClient(const sp<PreferredMixerAttributesInfo>& info,
-                                                   uid_t uid,
+                                                   uid_t uid, const audio_attributes_t& attr,
                                                    const audio_config_base_t& clientConfig) {
-    if (info == nullptr || !info->isSystemDefault() || info->getUid() != uid) {
+    if (info == nullptr || !info->isSystemDefault() || info->getUid() != uid
+            || is_static_track(&attr)) {
         return false;
     }
     const audio_config_base_t& infoConfig = info->getConfigBase();
@@ -5524,7 +5528,7 @@ void AudioPolicyManager::updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& 
             && audio_is_output_channel(clientConfig.channel_mask)
             && mEngine->getPhoneState() == AUDIO_MODE_NORMAL;
     const audio_output_flags_t flags = AUDIO_OUTPUT_FLAG_BIT_PERFECT;
-    const audio_config_base_t config = findSystemBitPerfectConfig(device, clientConfig);
+    const audio_config_base_t config = findSystemBitPerfectConfig(device, attr, clientConfig);
     const sp<IOProfile> profile = isEligible
             ? findDynamicProfileForMixerAttributes(device, config, flags) : nullptr;
     if (profile == nullptr) {

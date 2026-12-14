@@ -1533,6 +1533,7 @@ private:
          * has it at the track's rate and channels.
          */
         audio_config_base_t findSystemBitPerfectConfig(const sp<DeviceDescriptor>& device,
+                                                       const audio_attributes_t& attr,
                                                        const audio_config_base_t& clientConfig) const;
 
         /**
@@ -1540,7 +1541,8 @@ private:
          * track, so the client converts it to the info's integer format.
          */
         static bool isFormatConvertedByClient(const sp<PreferredMixerAttributesInfo>& info,
-                                              uid_t uid, const audio_config_base_t& clientConfig);
+                                              uid_t uid, const audio_attributes_t& attr,
+                                              const audio_config_base_t& clientConfig);
 
         void updateSystemBitPerfectInfo(const sp<DeviceDescriptor>& device,
                                         const audio_attributes_t& attr, uid_t uid,

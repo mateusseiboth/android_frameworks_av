@@ -41,6 +41,7 @@
 #include <com_android_media_audio.h>
 #include <com_android_media_audioserver.h>
 #include <media/AidlConversion.h>
+#include <media/AudioPolicy.h>
 #include <media/AudioParameter.h>
 #include <media/AudioValidator.h>
 #include <media/IPermissionProvider.h>
@@ -1056,7 +1057,7 @@ status_t AudioFlinger::createTrack(const media::CreateTrackRequest& _input,
     sp<IAfTrack> track;
     sp<Client> client;
     status_t lStatus;
-    audio_stream_type_t streamType;
+    audio_stream_type_t streamType = AUDIO_STREAM_DEFAULT;
     audio_port_handle_t portId = AUDIO_PORT_HANDLE_NONE;
     std::vector<audio_io_handle_t> secondaryOutputs;
     bool isSpatialized = false;
@@ -1090,25 +1091,45 @@ status_t AudioFlinger::createTrack(const media::CreateTrackRequest& _input,
     if (input.selectedDeviceId != AUDIO_PORT_HANDLE_NONE) {
         selectedDeviceIds.push_back(input.selectedDeviceId);
     }
-    lStatus = AudioSystem::getOutputForAttr(&localAttr, &output.outputId, sessionId, &streamType,
-                                            adjAttributionSource, &input.config, input.flags,
-                                            &selectedDeviceIds, &portId, &secondaryOutputs,
-                                            &isSpatialized, &isBitPerfect);
+    // pc (#317): the first time, a static float track is marked after the tags it has. If they left
+    // no room for it, the policy changes the format and the call is made again with the mark in
+    // their place: a static track must never be converted, AudioTrack cannot do it.
+    lStatus = NO_INIT;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (input.sharedBuffer != nullptr && requestedFormat == AUDIO_FORMAT_PCM_FLOAT) {
+            mark_static_track(&localAttr, attempt > 0 /*force*/);
+        }
+        lStatus = AudioSystem::getOutputForAttr(&localAttr, &output.outputId, sessionId,
+                                                &streamType, adjAttributionSource, &input.config,
+                                                input.flags, &selectedDeviceIds, &portId,
+                                                &secondaryOutputs, &isSpatialized, &isBitPerfect);
+        strip_static_track(&localAttr);
+        const bool isConverted = lStatus == NO_ERROR && input.sharedBuffer != nullptr
+                && input.config.format != requestedFormat;
+        if (!isConverted || attempt > 0) {
+            break;
+        }
+        AudioSystem::releaseOutput(portId);
+        portId = AUDIO_PORT_HANDLE_NONE;
+        secondaryOutputs.clear();
+        selectedDeviceIds.clear();
+        if (input.selectedDeviceId != AUDIO_PORT_HANDLE_NONE) {
+            selectedDeviceIds.push_back(input.selectedDeviceId);
+        }
+        input.config.format = requestedFormat;
+        localAttr = input.attr;
+    }
     output.selectedDeviceIds = selectedDeviceIds;
 
     if (lStatus != NO_ERROR || output.outputId == AUDIO_IO_HANDLE_NONE) {
         ALOGE("createTrack() getOutputForAttr() return error %d or invalid output handle", lStatus);
         goto Exit;
     }
-    // pc (#317): the policy asked for another format (a float track on a bit-perfect USB output is
-    // created in the DAC's integer format). AudioTrack converts what the app writes, but not what
-    // an app puts in a static track's own memory.
-    if (input.config.format != requestedFormat && input.sharedBuffer != nullptr) {
-        ALOGE("createTrack() static track cannot be converted from format %#x to %#x",
-              requestedFormat, input.config.format);
-        lStatus = BAD_VALUE;
-        goto Exit;
-    }
+    // pc (#317): the policy does not change the format of a static track (see mark_static_track()).
+    // This is only a log.
+    ALOGE_IF(input.config.format != requestedFormat && input.sharedBuffer != nullptr,
+             "createTrack() static track changed from format %#x to %#x", requestedFormat,
+             input.config.format);
     // client AudioTrack::set already implements AUDIO_STREAM_DEFAULT => AUDIO_STREAM_MUSIC,
     // but if someone uses binder directly they could bypass that and cause us to crash
     if (uint32_t(streamType) >= AUDIO_STREAM_CNT) {
